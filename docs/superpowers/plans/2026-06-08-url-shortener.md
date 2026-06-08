@@ -28,7 +28,7 @@ internal/repository/redis.go      Redis Cache + counters
 internal/repository/schema.sql    embedded DDL
 internal/service/service.go       business logic + interfaces
 internal/service/shortcode.go     random base62
-internal/service/mocks.go         hand-written mocks (test build)
+internal/service/mocks/mocks.go   generated mocks (mockgen)
 internal/service/service_test.go  unit tests
 internal/service/shortcode_test.go
 internal/handler/handler.go       Gin handlers
@@ -339,16 +339,16 @@ Co-Authored-By: Claude Opus 4.8 <noreply@anthropic.com>"
 
 ---
 
-## Task 5: Service interfaces, mocks, and logic (TDD)
+## Task 5: Service interfaces, generated mocks, and logic (TDD)
 
 **Files:**
 - Create: `internal/service/service.go`
-- Create: `internal/service/mocks.go`
+- Generate: `internal/service/mocks/mocks.go` (via mockgen)
 - Test: `internal/service/service_test.go`
 
-This task defines the interfaces the service depends on, hand-written mocks, the
-service implementation, and unit tests. Build incrementally: interfaces first
-(so mocks and tests compile), then make tests pass.
+This task defines the interfaces the service depends on, auto-generates mocks
+with mockgen, implements the service, and adds unit tests. Build incrementally:
+interfaces first, generate mocks, then make tests pass.
 
 - [ ] **Step 1: Write service.go (interfaces + struct + methods)**
 
@@ -368,6 +368,8 @@ import (
 
 	"github.com/okatu-loli/go-url-shortener/internal/domain"
 )
+
+//go:generate go run go.uber.org/mock/mockgen -source=service.go -destination=mocks/mocks.go -package=mocks
 
 // LinkRepository is the persistence port for links.
 type LinkRepository interface {
@@ -518,125 +520,33 @@ func validateURL(raw string) error {
 }
 ```
 
-- [ ] **Step 2: Write mocks.go**
+- [ ] **Step 2: Add mock-generation tooling and generate mocks**
+
+Mocks are auto-generated with `mockgen` (`go.uber.org/mock` — the maintained
+gomock fork), not hand-written. A `//go:generate` directive was added above the
+`LinkRepository` interface in Step 1:
 
 ```go
-package service
-
-import (
-	"context"
-	"sync"
-
-	"github.com/okatu-loli/go-url-shortener/internal/domain"
-)
-
-// mockRepo is an in-memory LinkRepository for unit tests.
-type mockRepo struct {
-	mu     sync.Mutex
-	byCode map[string]*domain.Link
-	nextID int64
-	// createHook lets a test force errors for specific codes.
-	createHook func(code string) error
-}
-
-func newMockRepo() *mockRepo {
-	return &mockRepo{byCode: make(map[string]*domain.Link)}
-}
-
-func (m *mockRepo) Create(ctx context.Context, code, longURL string) (*domain.Link, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.createHook != nil {
-		if err := m.createHook(code); err != nil {
-			return nil, err
-		}
-	}
-	if _, exists := m.byCode[code]; exists {
-		return nil, ErrAliasAlreadyExists
-	}
-	m.nextID++
-	link := &domain.Link{ID: m.nextID, Code: code, LongURL: longURL}
-	m.byCode[code] = link
-	return link, nil
-}
-
-func (m *mockRepo) GetByCode(ctx context.Context, code string) (*domain.Link, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	link, ok := m.byCode[code]
-	if !ok {
-		return nil, domain.ErrNotFound
-	}
-	cp := *link
-	return &cp, nil
-}
-
-func (m *mockRepo) Delete(ctx context.Context, code string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if _, ok := m.byCode[code]; !ok {
-		return domain.ErrNotFound
-	}
-	delete(m.byCode, code)
-	return nil
-}
-
-func (m *mockRepo) IncrementClicks(ctx context.Context, code string, delta int64) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if link, ok := m.byCode[code]; ok {
-		link.Clicks += delta
-	}
-	return nil
-}
-
-// mockCache is an in-memory Cache for unit tests.
-type mockCache struct {
-	mu      sync.Mutex
-	urls    map[string]string
-	clicks  map[string]int64
-}
-
-func newMockCache() *mockCache {
-	return &mockCache{urls: make(map[string]string), clicks: make(map[string]int64)}
-}
-
-func (c *mockCache) GetURL(ctx context.Context, code string) (string, bool, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	u, ok := c.urls[code]
-	return u, ok, nil
-}
-
-func (c *mockCache) SetURL(ctx context.Context, code, longURL string) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.urls[code] = longURL
-	return nil
-}
-
-func (c *mockCache) DeleteURL(ctx context.Context, code string) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	delete(c.urls, code)
-	return nil
-}
-
-func (c *mockCache) IncrClick(ctx context.Context, code string) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.clicks[code]++
-	return nil
-}
-
-func (c *mockCache) PendingClicks(ctx context.Context, code string) (int64, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.clicks[code], nil
-}
+//go:generate go run go.uber.org/mock/mockgen -source=service.go -destination=mocks/mocks.go -package=mocks
 ```
 
-- [ ] **Step 3: Write service_test.go**
+Add the dependency and generate the mocks:
+
+```bash
+go get go.uber.org/mock@latest
+go generate ./internal/service/...
+```
+
+This creates `internal/service/mocks/mocks.go` containing `MockLinkRepository`
+and `MockCache`, with constructors `mocks.NewMockLinkRepository(ctrl)` and
+`mocks.NewMockCache(ctrl)`. Do not edit the generated file by hand; regenerate
+with `go generate` when the interfaces change.
+
+Run: `ls internal/service/mocks/mocks.go`
+Expected: the file exists. (`mocks` imports only `domain` + `context`, so there
+is no import cycle with the `service` package.)
+
+- [ ] **Step 3: Write service_test.go (gomock expectation-based)**
 
 ```go
 package service
@@ -645,18 +555,26 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
+
+	"go.uber.org/mock/gomock"
 
 	"github.com/okatu-loli/go-url-shortener/internal/domain"
+	"github.com/okatu-loli/go-url-shortener/internal/service/mocks"
 )
 
-func newTestService() (*Service, *mockRepo, *mockCache) {
-	repo := newMockRepo()
-	cache := newMockCache()
-	return New(repo, cache, 7), repo, cache
-}
-
 func TestCreate_RandomCode(t *testing.T) {
-	svc, _, cache := newTestService()
+	ctrl := gomock.NewController(t)
+	repo := mocks.NewMockLinkRepository(ctrl)
+	cache := mocks.NewMockCache(ctrl)
+
+	repo.EXPECT().Create(gomock.Any(), gomock.Len(7), "https://example.com").
+		DoAndReturn(func(_ context.Context, code, url string) (*domain.Link, error) {
+			return &domain.Link{Code: code, LongURL: url}, nil
+		})
+	cache.EXPECT().SetURL(gomock.Any(), gomock.Any(), "https://example.com").Return(nil)
+
+	svc := New(repo, cache, 7)
 	link, err := svc.Create(context.Background(), "https://example.com", "")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -664,13 +582,18 @@ func TestCreate_RandomCode(t *testing.T) {
 	if len(link.Code) != 7 {
 		t.Fatalf("expected 7-char code, got %q", link.Code)
 	}
-	if u, ok, _ := cache.GetURL(context.Background(), link.Code); !ok || u != "https://example.com" {
-		t.Fatalf("expected cache populated, got ok=%v url=%q", ok, u)
-	}
 }
 
 func TestCreate_CustomAlias(t *testing.T) {
-	svc, _, _ := newTestService()
+	ctrl := gomock.NewController(t)
+	repo := mocks.NewMockLinkRepository(ctrl)
+	cache := mocks.NewMockCache(ctrl)
+
+	repo.EXPECT().Create(gomock.Any(), "my-link", "https://example.com").
+		Return(&domain.Link{Code: "my-link", LongURL: "https://example.com"}, nil)
+	cache.EXPECT().SetURL(gomock.Any(), "my-link", "https://example.com").Return(nil)
+
+	svc := New(repo, cache, 7)
 	link, err := svc.Create(context.Background(), "https://example.com", "my-link")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -681,8 +604,13 @@ func TestCreate_CustomAlias(t *testing.T) {
 }
 
 func TestCreate_AliasTaken(t *testing.T) {
-	svc, _, _ := newTestService()
-	_, _ = svc.Create(context.Background(), "https://example.com", "dup")
+	ctrl := gomock.NewController(t)
+	repo := mocks.NewMockLinkRepository(ctrl)
+	cache := mocks.NewMockCache(ctrl)
+
+	repo.EXPECT().Create(gomock.Any(), "dup", gomock.Any()).Return(nil, ErrAliasAlreadyExists)
+
+	svc := New(repo, cache, 7)
 	_, err := svc.Create(context.Background(), "https://other.com", "dup")
 	if !errors.Is(err, domain.ErrAliasTaken) {
 		t.Fatalf("expected ErrAliasTaken, got %v", err)
@@ -690,7 +618,9 @@ func TestCreate_AliasTaken(t *testing.T) {
 }
 
 func TestCreate_InvalidURL(t *testing.T) {
-	svc, _, _ := newTestService()
+	ctrl := gomock.NewController(t)
+	// No repo/cache calls expected: validation fails before reaching them.
+	svc := New(mocks.NewMockLinkRepository(ctrl), mocks.NewMockCache(ctrl), 7)
 	cases := []string{"", "ftp://example.com", "not-a-url", "javascript:alert(1)"}
 	for _, c := range cases {
 		_, err := svc.Create(context.Background(), c, "")
@@ -702,37 +632,36 @@ func TestCreate_InvalidURL(t *testing.T) {
 }
 
 func TestCreate_InvalidAlias(t *testing.T) {
-	svc, _, _ := newTestService()
-	_, err := svc.Create(context.Background(), "https://example.com", "no")
+	ctrl := gomock.NewController(t)
+	svc := New(mocks.NewMockLinkRepository(ctrl), mocks.NewMockCache(ctrl), 7)
 	var ve *ValidationError
-	if !errors.As(err, &ve) {
+	if _, err := svc.Create(context.Background(), "https://example.com", "no"); !errors.As(err, &ve) {
 		t.Fatalf("expected ValidationError for short alias, got %v", err)
 	}
-	_, err = svc.Create(context.Background(), "https://example.com", "api")
-	if !errors.As(err, &ve) {
+	if _, err := svc.Create(context.Background(), "https://example.com", "api"); !errors.As(err, &ve) {
 		t.Fatalf("expected ValidationError for reserved alias, got %v", err)
 	}
 }
 
 func TestCreate_CollisionRetry(t *testing.T) {
-	svc, repo, _ := newTestService()
-	// Pre-seed one code, then force the generator's first attempt to collide by
-	// making the repo reject the first unknown code once.
-	calls := 0
-	repo.createHook = func(code string) error {
-		calls++
-		if calls == 1 {
-			// Simulate collision on the first attempt.
-			return ErrAliasAlreadyExists
-		}
-		return nil
-	}
+	ctrl := gomock.NewController(t)
+	repo := mocks.NewMockLinkRepository(ctrl)
+	cache := mocks.NewMockCache(ctrl)
+
+	gomock.InOrder(
+		repo.EXPECT().Create(gomock.Any(), gomock.Len(7), "https://example.com").
+			Return(nil, ErrAliasAlreadyExists),
+		repo.EXPECT().Create(gomock.Any(), gomock.Len(7), "https://example.com").
+			DoAndReturn(func(_ context.Context, code, url string) (*domain.Link, error) {
+				return &domain.Link{Code: code, LongURL: url}, nil
+			}),
+	)
+	cache.EXPECT().SetURL(gomock.Any(), gomock.Any(), "https://example.com").Return(nil)
+
+	svc := New(repo, cache, 7)
 	link, err := svc.Create(context.Background(), "https://example.com", "")
 	if err != nil {
 		t.Fatalf("expected retry to succeed, got %v", err)
-	}
-	if calls < 2 {
-		t.Fatalf("expected at least 2 create attempts, got %d", calls)
 	}
 	if link == nil {
 		t.Fatal("expected a link after retry")
@@ -740,43 +669,62 @@ func TestCreate_CollisionRetry(t *testing.T) {
 }
 
 func TestResolve_CacheHit(t *testing.T) {
-	svc, _, cache := newTestService()
-	_ = cache.SetURL(context.Background(), "abc", "https://cached.com")
+	ctrl := gomock.NewController(t)
+	repo := mocks.NewMockLinkRepository(ctrl)
+	cache := mocks.NewMockCache(ctrl)
+
+	cache.EXPECT().GetURL(gomock.Any(), "abc").Return("https://cached.com", true, nil)
+	cache.EXPECT().IncrClick(gomock.Any(), "abc").Return(nil)
+
+	svc := New(repo, cache, 7)
 	got, err := svc.Resolve(context.Background(), "abc")
 	if err != nil || got != "https://cached.com" {
 		t.Fatalf("expected cached url, got %q err=%v", got, err)
 	}
-	if n, _ := cache.PendingClicks(context.Background(), "abc"); n != 1 {
-		t.Fatalf("expected 1 pending click, got %d", n)
-	}
 }
 
 func TestResolve_CacheMissReadsRepo(t *testing.T) {
-	svc, repo, cache := newTestService()
-	_, _ = repo.Create(context.Background(), "abc", "https://db.com")
+	ctrl := gomock.NewController(t)
+	repo := mocks.NewMockLinkRepository(ctrl)
+	cache := mocks.NewMockCache(ctrl)
+
+	cache.EXPECT().GetURL(gomock.Any(), "abc").Return("", false, nil)
+	repo.EXPECT().GetByCode(gomock.Any(), "abc").
+		Return(&domain.Link{Code: "abc", LongURL: "https://db.com"}, nil)
+	cache.EXPECT().SetURL(gomock.Any(), "abc", "https://db.com").Return(nil)
+	cache.EXPECT().IncrClick(gomock.Any(), "abc").Return(nil)
+
+	svc := New(repo, cache, 7)
 	got, err := svc.Resolve(context.Background(), "abc")
 	if err != nil || got != "https://db.com" {
 		t.Fatalf("expected db url, got %q err=%v", got, err)
 	}
-	if u, ok, _ := cache.GetURL(context.Background(), "abc"); !ok || u != "https://db.com" {
-		t.Fatalf("expected cache backfilled, got ok=%v url=%q", ok, u)
-	}
 }
 
 func TestResolve_NotFound(t *testing.T) {
-	svc, _, _ := newTestService()
-	_, err := svc.Resolve(context.Background(), "missing")
-	if !errors.Is(err, domain.ErrNotFound) {
+	ctrl := gomock.NewController(t)
+	repo := mocks.NewMockLinkRepository(ctrl)
+	cache := mocks.NewMockCache(ctrl)
+
+	cache.EXPECT().GetURL(gomock.Any(), "missing").Return("", false, nil)
+	repo.EXPECT().GetByCode(gomock.Any(), "missing").Return(nil, domain.ErrNotFound)
+
+	svc := New(repo, cache, 7)
+	if _, err := svc.Resolve(context.Background(), "missing"); !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("expected ErrNotFound, got %v", err)
 	}
 }
 
 func TestStats_SumsPending(t *testing.T) {
-	svc, repo, cache := newTestService()
-	_, _ = repo.Create(context.Background(), "abc", "https://db.com")
-	_ = repo.IncrementClicks(context.Background(), "abc", 10)
-	_ = cache.IncrClick(context.Background(), "abc")
-	_ = cache.IncrClick(context.Background(), "abc")
+	ctrl := gomock.NewController(t)
+	repo := mocks.NewMockLinkRepository(ctrl)
+	cache := mocks.NewMockCache(ctrl)
+
+	repo.EXPECT().GetByCode(gomock.Any(), "abc").
+		Return(&domain.Link{Code: "abc", Clicks: 10, CreatedAt: time.Now()}, nil)
+	cache.EXPECT().PendingClicks(gomock.Any(), "abc").Return(int64(2), nil)
+
+	svc := New(repo, cache, 7)
 	link, err := svc.Stats(context.Background(), "abc")
 	if err != nil {
 		t.Fatal(err)
@@ -787,17 +735,29 @@ func TestStats_SumsPending(t *testing.T) {
 }
 
 func TestDelete_EvictsCache(t *testing.T) {
-	svc, repo, cache := newTestService()
-	_, _ = repo.Create(context.Background(), "abc", "https://db.com")
-	_ = cache.SetURL(context.Background(), "abc", "https://db.com")
+	ctrl := gomock.NewController(t)
+	repo := mocks.NewMockLinkRepository(ctrl)
+	cache := mocks.NewMockCache(ctrl)
+
+	repo.EXPECT().Delete(gomock.Any(), "abc").Return(nil)
+	cache.EXPECT().DeleteURL(gomock.Any(), "abc").Return(nil)
+
+	svc := New(repo, cache, 7)
 	if err := svc.Delete(context.Background(), "abc"); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok, _ := cache.GetURL(context.Background(), "abc"); ok {
-		t.Fatal("expected cache evicted")
-	}
+}
+
+func TestDelete_NotFound(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	repo := mocks.NewMockLinkRepository(ctrl)
+	cache := mocks.NewMockCache(ctrl)
+
+	repo.EXPECT().Delete(gomock.Any(), "abc").Return(domain.ErrNotFound)
+
+	svc := New(repo, cache, 7)
 	if err := svc.Delete(context.Background(), "abc"); !errors.Is(err, domain.ErrNotFound) {
-		t.Fatalf("expected ErrNotFound on second delete, got %v", err)
+		t.Fatalf("expected ErrNotFound, got %v", err)
 	}
 }
 ```
@@ -810,8 +770,8 @@ Expected: all PASS.
 - [ ] **Step 5: Commit**
 
 ```bash
-git add internal/service/service.go internal/service/mocks.go internal/service/service_test.go
-git commit -m "feat: add service layer with interfaces, mocks, and unit tests
+git add internal/service/service.go internal/service/mocks/ internal/service/service_test.go go.mod go.sum
+git commit -m "feat: add service layer with interfaces, generated mocks, and unit tests
 
 Co-Authored-By: Claude Opus 4.8 <noreply@anthropic.com>"
 ```
