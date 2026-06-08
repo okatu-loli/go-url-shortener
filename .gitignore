@@ -1,0 +1,24 @@
+# Binaries
+/bin/
+/server
+*.exe
+*.out
+
+# Go
+*.test
+*.prof
+vendor/
+
+# Env / secrets
+.env
+*.local
+
+# IDE
+.idea/
+.vscode/
+
+# Unrelated local working data (not part of this project)
+/data/
+
+# OS
+.DS_Store
