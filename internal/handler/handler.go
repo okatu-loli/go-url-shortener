@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -28,11 +29,11 @@ type createRequest struct {
 }
 
 type createResponse struct {
-	Code      string `json:"code"`
-	ShortURL  string `json:"short_url"`
-	LongURL   string `json:"long_url"`
-	Clicks    int64  `json:"clicks"`
-	CreatedAt string `json:"created_at"`
+	Code      string    `json:"code"`
+	ShortURL  string    `json:"short_url"`
+	LongURL   string    `json:"long_url"`
+	Clicks    int64     `json:"clicks"`
+	CreatedAt time.Time `json:"created_at"`
 }
 
 // CreateLink handles POST /api/v1/links.
@@ -52,7 +53,7 @@ func (h *Handler) CreateLink(c *gin.Context) {
 		ShortURL:  h.baseURL + "/" + link.Code,
 		LongURL:   link.LongURL,
 		Clicks:    link.Clicks,
-		CreatedAt: link.CreatedAt.Format("2006-01-02T15:04:05Z07:00"),
+		CreatedAt: link.CreatedAt,
 	})
 }
 

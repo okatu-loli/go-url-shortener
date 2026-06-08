@@ -25,7 +25,7 @@ flowchart TD
     Repo --> Postgres[(PostgreSQL)]
     Cache --> Redis[(Redis)]
     Flusher[Background flusher] -->|batched UPDATE| Postgres
-    Redis -->|GETSET delta| Flusher
+    Redis -->|GETDEL delta| Flusher
 ```
 
 ## Configuration
@@ -217,7 +217,7 @@ make test-integration
 
 - **Read-cache with backfill.** Redirects are the hot path, so resolved links are cached in Redis with a TTL. On a cache miss, the service reads from Postgres and backfills the cache, so subsequent redirects for the same code avoid the database entirely.
 
-- **Concurrency-safe click counting.** Counting a click on every redirect under load would hammer Postgres with row updates and risk lost updates. Instead, each redirect does a Redis `INCR` on a per-code counter and adds the code to a "dirty set". A background flusher wakes on `FLUSH_INTERVAL`, and for each dirty code uses an atomic `GETSET` to claim the accumulated delta (resetting the counter to zero in the same operation, so concurrent increments are never lost), then applies the batched delta to Postgres in a single `UPDATE`. A final flush runs during graceful shutdown so no in-flight counts are dropped.
+- **Concurrency-safe click counting.** Counting a click on every redirect under load would hammer Postgres with row updates and risk lost updates. Instead, each redirect does a Redis `INCR` on a per-code counter and adds the code to a "dirty set". A background flusher wakes on `FLUSH_INTERVAL`, and for each dirty code first removes the code from the dirty set, then uses an atomic `GETDEL` to claim the accumulated delta (reading and deleting the counter key in one operation), then applies the batched delta to Postgres in a single `UPDATE`. The ordering is deliberate: removing the dirty mark *before* claiming the counter means any concurrent `INCR` re-adds the code to the dirty set, so its increment is captured by the next flush cycle rather than stranded — no clicks are lost or double-counted, and counter keys don't accumulate. A final flush runs during graceful shutdown so no in-flight counts are dropped.
 
 - **302 over 301.** Redirects use HTTP 302 (Found) rather than 301 (Moved Permanently). A 301 is cached aggressively by browsers, which would let later visits skip the server and silently undercount clicks. 302 ensures every visit hits the service and is counted.
 

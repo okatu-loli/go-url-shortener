@@ -76,23 +76,29 @@ func (c *RedisCache) PendingClicks(ctx context.Context, code string) (int64, err
 // FlushFunc applies a click delta for a code to durable storage.
 type FlushFunc func(ctx context.Context, code string, delta int64) error
 
-// FlushDirty drains the dirty set, atomically claiming each code's delta via
-// GETSET and applying it through flush. Codes are re-marked dirty on failure.
+// FlushDirty drains the dirty set, atomically claiming each code's delta and
+// applying it through flush. Codes are re-marked dirty on failure.
+//
+// Ordering matters for concurrency safety: SRem happens BEFORE the counter is
+// claimed. If a concurrent IncrClick runs in the window, it re-adds the code to
+// the dirty set (so the code is not stranded) and its increment is captured by a
+// later flush cycle. GETDEL claims the counter and deletes the key atomically,
+// so no clicks are lost or double-counted, and counter keys don't accumulate.
 func (c *RedisCache) FlushDirty(ctx context.Context, flush FlushFunc) error {
 	codes, err := c.client.SMembers(ctx, dirtySetKey).Result()
 	if err != nil {
 		return err
 	}
 	for _, code := range codes {
-		// Atomically claim the accumulated delta and reset to 0.
-		prev, err := c.client.GetSet(ctx, clickKeyPrefix+code, 0).Int64()
+		// Drop the dirty mark first; a concurrent INCR will re-add it.
+		c.client.SRem(ctx, dirtySetKey, code)
+		// Atomically claim the accumulated delta and delete the counter key.
+		prev, err := c.client.GetDel(ctx, clickKeyPrefix+code).Int64()
 		if errors.Is(err, redis.Nil) {
 			prev = 0
 		} else if err != nil {
 			return err
 		}
-		// Remove from dirty set; if a concurrent INCR re-adds it, that's fine.
-		c.client.SRem(ctx, dirtySetKey, code)
 		if prev == 0 {
 			continue
 		}
